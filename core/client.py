@@ -5,6 +5,7 @@ import struct
 from core.encryption import StationEncryption
 from core.protocol import StationProtocol, Packet
 from core.telemetry import TelemetryParser
+from models.station_data import StationData
 
 class StationClient:
     READ_TAGS = (
@@ -20,6 +21,13 @@ class StationClient:
         self._socket: socket.socket | None = None
         self._iv: bytes | None = None
         self._authenticated = False
+        self._data = StationData()
+        self._heartbeat_interval = 20
+        self._last_heartbeat: float | None = None
+
+    @property
+    def data(self) -> StationData:
+        return self._data
 
     def connect(self) -> None:
         if self._socket is not None:
@@ -41,6 +49,7 @@ class StationClient:
         self._authenticated = False
         self._iv = None
         self._protocol = StationProtocol()
+        self._last_heartbeat = None
 
     def send_packet(self, command: int, payload: bytes = b"", encrypt: bool = False) -> None:
         if self._socket is None:
@@ -131,6 +140,34 @@ class StationClient:
             self._encryption.decrypt(packet.payload, self._iv)
         )
 
+    def process_packet(self, packet: Packet) -> dict[str, object]:
+        if packet.command not in (StationProtocol.CMD_REPORT, StationProtocol.CMD_READ):
+            return {}
+
+        return self._data.update(self.decode_payload(packet))
+
+    def tick(self) -> dict[str, object]:
+        if not self._authenticated:
+            raise RuntimeError("Station is not authenticated.")
+
+        if (
+                self._last_heartbeat is None
+                or time.monotonic() - self._last_heartbeat >= self._heartbeat_interval
+        ):
+            self.heartbeat()
+
+        changes: dict[str, object] = {}
+
+        try:
+            packets = self.receive_packets()
+        except TimeoutError:
+            return {}
+
+        for packet in packets:
+            changes.update(self.process_packet(packet))
+
+        return changes
+
     def subscribe(self) -> None:
         self.send_packet(StationProtocol.CMD_WRITE,
                          b"\x03\x22\x00\x03",
@@ -142,3 +179,4 @@ class StationClient:
                          b"\x00\x0a\x00\x1e\x00\x12\x00\x01",
                          encrypt=True
         )
+        self._last_heartbeat = time.monotonic()

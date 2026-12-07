@@ -1,5 +1,5 @@
 import socket
-from os.path import exists
+from threading import Event
 
 import time
 import struct
@@ -8,6 +8,7 @@ from core.encryption import StationEncryption
 from core.protocol import StationProtocol, Packet
 from core.telemetry import TelemetryParser
 from models.station_data import StationData
+from collections.abc import Callable
 
 class StationClient:
     READ_TAGS = (
@@ -15,7 +16,12 @@ class StationClient:
         11, 5, 4, 3, 1, 34, 20, 100, 43, 44, 46
     )
 
-    def __init__(self, host: str, auth_key: str, port: int = StationProtocol.PORT):
+    def __init__(
+            self,
+            host: str,
+            auth_key: str,
+            port: int = StationProtocol.PORT
+    ):
         self._host = host
         self._port = port
         self._protocol = StationProtocol()
@@ -30,6 +36,7 @@ class StationClient:
         self._idle_timeout = 30
         self._probe_timeout = 30
         self._probe_sent_at: float | None = None
+        self._stop_event = Event()
 
     @property
     def data(self) -> StationData:
@@ -47,7 +54,9 @@ class StationClient:
         if self._socket is not None:
             return
 
-        self._socket = socket.create_connection((self._host, self._port), timeout=10)
+        self._socket = socket.create_connection(
+            (self._host, self._port), timeout=10
+        )
 
         if self._socket is None:
             return
@@ -66,7 +75,12 @@ class StationClient:
         self._last_heartbeat = None
         self._probe_sent_at = None
 
-    def send_packet(self, command: int, payload: bytes = b"", encrypt: bool = False) -> None:
+    def send_packet(
+            self,
+            command: int,
+            payload: bytes = b"",
+            encrypt: bool = False
+    ) -> None:
         if self._socket is None:
             raise ConnectionError("Station is not connected.")
 
@@ -161,7 +175,9 @@ class StationClient:
         )
 
     def process_packet(self, packet: Packet) -> dict[str, object]:
-        if packet.command not in (StationProtocol.CMD_REPORT, StationProtocol.CMD_READ):
+        if packet.command not in (
+                StationProtocol.CMD_REPORT, StationProtocol.CMD_READ
+        ):
             return {}
 
         return self._data.update(self.decode_payload(packet))
@@ -212,28 +228,54 @@ class StationClient:
         self.read_all()
         self.heartbeat()
 
-    def run(self) -> None:
-        while True:
-            try:
-                self.start()
+    def run(
+            self,
+            on_data: Callable[[dict[str, object]], None] | None = None,
+            on_status: Callable[[str], None] | None = None
+    ) -> None:
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    if on_status is not None:
+                        on_status("connecting")
 
-                while True:
-                    changes = self.tick()
+                    self.start()
 
-                    if changes:
-                        print("Updated:", changes)
+                    if on_status is not None:
+                        on_status("connected")
 
-            except PermissionError:
-                raise
+                    while not self._stop_event.is_set():
+                        changes = self.tick()
 
-            except OSError as e:
-                print(f"[-] Connection lost: {e}")
+                        if changes:
+                            if on_data is not None:
+                                on_data(changes)
+                            else:
+                                print("Updated:", changes)
 
-            finally:
-                self.disconnect()
+                except PermissionError:
+                    raise
 
-            print("[>] Reconnecting in 5 seconds...")
-            time.sleep(5)
+                except OSError as e:
+                    print(f"[-] Connection lost: {e}")
+
+                finally:
+                    self.disconnect()
+
+                if self._stop_event.is_set():
+                    return
+
+                if on_status is not None:
+                    on_status("reconnecting")
+
+                print("[>] Reconnecting in 5 seconds...")
+                self._stop_event.wait(5)
+        finally:
+            if on_status is not None:
+                on_status("disconnected")
+
+    def stop(self) -> None:
+        self._stop_event.set()
 
     def subscribe(self) -> None:
         self.send_packet(StationProtocol.CMD_WRITE,

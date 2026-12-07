@@ -1,3 +1,5 @@
+import math
+
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -33,15 +35,61 @@ class StationData:
     }
 
     def update(self, fields: dict[int, object]) -> dict[str, object]:
-        changes = {}
+        changes: dict[str, object] = {}
+
         for tag, value in fields.items():
             field_name = self.TAG_MAP.get(tag)
 
-            if field_name is not None:
-                old_value = getattr(self, field_name)
+            if field_name is None:
+                continue
 
-                if old_value != value:
-                    setattr(self, field_name, value)
-                    changes[field_name] = value
+            if not self.validate_field(field_name, value):
+                continue
+
+            old_value = getattr(self, field_name)
+
+            if old_value != value:
+                setattr(self, field_name, value)
+                changes[field_name] = value
 
         return changes
+
+    @staticmethod
+    def validate_field(field_name: str, value: object) -> bool:
+        if field_name == "battery_pct":
+            return type(value) is int and 0 <= value <= 100
+
+        if field_name in (
+                "remain_time",
+                "remain_charging_time"
+        ):
+            return type(value) is int and value >= 0
+
+        if field_name in (
+                "total_input_power",
+                "total_output_power",
+                "ac_input",
+                "dc_input"
+        ):
+            return (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                    and value >= 0
+            )
+
+        if field_name == "temperature":
+            return (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+            )
+
+        if field_name in (
+                "ac_switch",
+                "usb_switch",
+                "dc_switch"
+        ):
+            return type(value) is bool
+
+        return False

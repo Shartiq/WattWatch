@@ -11,6 +11,10 @@ from models.station_data import StationData
 from collections.abc import Callable
 
 class StationClient:
+    REARM_INTERVAL = 12
+    READ_TIMEOUT = 90
+    SOCKET_POLL_INTERVAL = 2
+
     READ_TAGS = (
         2, 8, 9, 6, 31, 7, 28, 27, 14, 12,
         11, 5, 4, 3, 1, 34, 20, 100, 43, 44, 46
@@ -30,12 +34,8 @@ class StationClient:
         self._iv: bytes | None = None
         self._authenticated = False
         self._data = StationData()
-        self._heartbeat_interval = 20
-        self._last_heartbeat: float | None = None
+        self._last_rearm: float | None = None
         self._last_received: float | None = None
-        self._idle_timeout = 30
-        self._probe_timeout = 30
-        self._probe_sent_at: float | None = None
         self._stop_event = Event()
 
     @property
@@ -44,7 +44,7 @@ class StationClient:
 
     @property
     def is_connected(self) -> bool:
-        return self._port is not None
+        return self._socket is not None
 
     @property
     def is_authenticated(self) -> bool:
@@ -61,7 +61,7 @@ class StationClient:
         if self._socket is None:
             return
 
-        self._socket.settimeout(8)
+        self._socket.settimeout(self.SOCKET_POLL_INTERVAL)
         print(f"[+] Connected to {self._host}:{self._port}")
 
     def disconnect(self) -> None:
@@ -72,8 +72,8 @@ class StationClient:
         self._authenticated = False
         self._iv = None
         self._protocol = StationProtocol()
-        self._last_heartbeat = None
-        self._probe_sent_at = None
+        self._last_rearm = None
+        self._last_received = None
 
     def send_packet(
             self,
@@ -102,10 +102,6 @@ class StationClient:
         if not data:
             self.disconnect()
             raise ConnectionError("Connection closed by station.")
-
-        if self._probe_sent_at is not None:
-            print("[<] Station responded.")
-            self._probe_sent_at = None
 
         self._last_received = time.monotonic()
         return self._protocol.parse_stream(data)
@@ -175,6 +171,10 @@ class StationClient:
         )
 
     def process_packet(self, packet: Packet) -> dict[str, object]:
+        if packet.command == StationProtocol.CMD_PING:
+            self.send_packet(StationProtocol.CMD_PONG)
+            return {}
+
         if packet.command not in (
                 StationProtocol.CMD_REPORT, StationProtocol.CMD_READ
         ):
@@ -187,10 +187,10 @@ class StationClient:
             raise RuntimeError("Station is not authenticated.")
 
         if (
-                self._last_heartbeat is None
-                or time.monotonic() - self._last_heartbeat >= self._heartbeat_interval
+                self._last_rearm is None
+                or time.monotonic() - self._last_rearm >= self.REARM_INTERVAL
         ):
-            self.heartbeat()
+            self.rearm()
 
         self.check_connection()
         changes: dict[str, object] = {}
@@ -209,26 +209,15 @@ class StationClient:
         if self._last_received is None:
             return
 
-        time_now = time.monotonic()
-
-        if self._probe_sent_at is not None:
-            if time_now - self._probe_sent_at >= self._probe_timeout:
-                raise ConnectionError("Station response timeout.")
-            return
-
-        if time_now - self._last_received >= self._idle_timeout:
-            self.read_all()
-            self._probe_sent_at = time.monotonic()
-            print("[>] Connection probe sent.")
+        if time.monotonic() - self._last_received >= self.READ_TIMEOUT:
+            raise ConnectionError("Station response timeout.")
 
     def start(self) -> None:
         self._data = StationData()
 
         self.connect()
         self.authenticate()
-        self.subscribe()
-        self.read_all()
-        self.heartbeat()
+        self.rearm()
 
     def run(
             self,
@@ -290,4 +279,9 @@ class StationClient:
                          b"\x00\x0a\x00\x1e\x00\x12\x00\x01",
                          encrypt=True
         )
-        self._last_heartbeat = time.monotonic()
+
+    def rearm(self) -> None:
+        self.subscribe()
+        self.read_all()
+        self.heartbeat()
+        self._last_rearm = time.monotonic()

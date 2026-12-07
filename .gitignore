@@ -3,9 +3,12 @@
 !.env.example
 
 # Python
+.venv/
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.coverage
 
 # IDE
 .idea/
@@ -18,6 +21,7 @@ reference/
 build/
 dist/
 *.spec
+*.egg-info/
 
 # Logs
 *.log

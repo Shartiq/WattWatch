@@ -62,7 +62,7 @@ class StationClient:
             return
 
         self._socket.settimeout(self.SOCKET_POLL_INTERVAL)
-        print(f"[+] Connected to {self._host}:{self._port}")
+        print("[+] Connected to station.")
 
     def disconnect(self) -> None:
         if self._socket is not None:
@@ -136,12 +136,10 @@ class StationClient:
         packet = self.wait_for_packet(StationProtocol.CMD_P5)
 
         fields = TelemetryParser.decode(packet.payload)
-        print("Authentication response:", fields)
-
         result = fields.get(3)
 
         if type(result) is not int or result != 0:
-            raise PermissionError(f"Authentication failed: {result}")
+            raise PermissionError("Station authentication failed. Check OUKITEL_AUTHKEY.")
 
         self._iv = nonce
         self._authenticated = True

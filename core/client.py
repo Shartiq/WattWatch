@@ -1,4 +1,6 @@
 import socket
+from os.path import exists
+
 import time
 import struct
 
@@ -24,10 +26,22 @@ class StationClient:
         self._data = StationData()
         self._heartbeat_interval = 20
         self._last_heartbeat: float | None = None
+        self._last_received: float | None = None
+        self._idle_timeout = 30
+        self._probe_timeout = 30
+        self._probe_sent_at: float | None = None
 
     @property
     def data(self) -> StationData:
         return self._data
+
+    @property
+    def is_connected(self) -> bool:
+        return self._port is not None
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self._authenticated
 
     def connect(self) -> None:
         if self._socket is not None:
@@ -50,6 +64,7 @@ class StationClient:
         self._iv = None
         self._protocol = StationProtocol()
         self._last_heartbeat = None
+        self._probe_sent_at = None
 
     def send_packet(self, command: int, payload: bytes = b"", encrypt: bool = False) -> None:
         if self._socket is None:
@@ -74,6 +89,11 @@ class StationClient:
             self.disconnect()
             raise ConnectionError("Connection closed by station.")
 
+        if self._probe_sent_at is not None:
+            print("[<] Station responded.")
+            self._probe_sent_at = None
+
+        self._last_received = time.monotonic()
         return self._protocol.parse_stream(data)
 
     def authenticate(self) -> None:
@@ -156,6 +176,7 @@ class StationClient:
         ):
             self.heartbeat()
 
+        self.check_connection()
         changes: dict[str, object] = {}
 
         try:
@@ -167,6 +188,52 @@ class StationClient:
             changes.update(self.process_packet(packet))
 
         return changes
+
+    def check_connection(self) -> None:
+        if self._last_received is None:
+            return
+
+        time_now = time.monotonic()
+
+        if self._probe_sent_at is not None:
+            if time_now - self._probe_sent_at >= self._probe_timeout:
+                raise ConnectionError("Station response timeout.")
+            return
+
+        if time_now - self._last_received >= self._idle_timeout:
+            self.read_all()
+            self._probe_sent_at = time.monotonic()
+            print("[>] Connection probe sent.")
+
+    def start(self) -> None:
+        self.connect()
+        self.authenticate()
+        self.subscribe()
+        self.read_all()
+        self.heartbeat()
+
+    def run(self) -> None:
+        while True:
+            try:
+                self.start()
+
+                while True:
+                    changes = self.tick()
+
+                    if changes:
+                        print("Updated:", changes)
+
+            except PermissionError:
+                raise
+
+            except OSError as e:
+                print(f"[-] Connection lost: {e}")
+
+            finally:
+                self.disconnect()
+
+            print("[>] Reconnecting in 5 seconds...")
+            time.sleep(5)
 
     def subscribe(self) -> None:
         self.send_packet(StationProtocol.CMD_WRITE,

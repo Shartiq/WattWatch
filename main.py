@@ -18,21 +18,7 @@ client = StationClient(
 )
 
 try:
-    client.connect()
-    client.authenticate()
-    client.subscribe()
-    client.read_all()
-    client.heartbeat()
-
-    while True:
-        changes = client.tick()
-
-        if changes:
-            print("Updated:", changes)
+    client.run()
 
 except KeyboardInterrupt:
     print("Stopped by user.")
-
-finally:
-    client.disconnect()
-    print("Disconnected.")

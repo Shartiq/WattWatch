@@ -1,26 +1,25 @@
-import base64
 import os
-import time
+import sys
 
-from core.encryption import StationEncryption
-from core.protocol import StationProtocol
-from core.telemetry import TelemetryParser
 from dotenv import load_dotenv
+from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QApplication
+
 from core.client import StationClient
-from core.protocol import StationProtocol
-from models.station_data import StationData
-from threading import Timer
-from PySide6.QtCore import QCoreApplication, QThread, QTimer
 from core.station_worker import StationWorker
+from ui.main_window import MainWindow
+
 
 load_dotenv()
+
+app = QApplication(sys.argv)
 
 client = StationClient(
     host=os.environ["OUKITEL_HOST"],
     auth_key=os.environ["OUKITEL_AUTHKEY"]
 )
 
-app = QCoreApplication([])
+window = MainWindow()
 
 thread = QThread()
 worker = StationWorker(client)
@@ -28,45 +27,21 @@ worker = StationWorker(client)
 worker.moveToThread(thread)
 
 thread.started.connect(worker.run)
-
-worker.data_updated.connect(
-    lambda data: print("Data:", data)
-)
-
-worker.status_changed.connect(
-    lambda status: print("Status:", status)
-)
-
-worker.error.connect(
-    lambda error: print("Error:", error)
-)
-
 worker.finished.connect(thread.quit)
-thread.finished.connect(app.quit)
 
+worker.data_updated.connect(window.update_data)
+worker.status_changed.connect(window.update_status)
+worker.error.connect(lambda error: print("Error:", error))
+
+app.aboutToQuit.connect(worker.stop)
+
+window.show()
 thread.start()
 
-QTimer.singleShot(15000, lambda: worker.stop())
+exit_code = app.exec()
 
-app.exec()
+worker.stop()
+thread.quit()
 thread.wait()
-"""
-try:
-    timer = Timer(15, client.stop)
-    timer.start()
 
-    try:
-        client.run()
-        print("[+] Client stopped successfully.")
-
-    except KeyboardInterrupt:
-        print("Stopped by user.")
-
-    finally:
-        timer.cancel()
-
-    client.run()
-
-except KeyboardInterrupt:
-    print("Stopped by user.")
-"""
+sys.exit(exit_code)

@@ -222,6 +222,8 @@ class StationClient:
             print("[>] Connection probe sent.")
 
     def start(self) -> None:
+        self._data = StationData()
+
         self.connect()
         self.authenticate()
         self.subscribe()

@@ -1,0 +1,23 @@
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+
+# Reference repository
+reference/
+
+# Build
+build/
+dist/
+*.spec
+
+# Logs
+*.log

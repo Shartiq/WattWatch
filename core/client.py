@@ -5,10 +5,19 @@ import time
 import struct
 
 from core.encryption import StationEncryption
+from core.output_control import OutputControl, OutputRequest, OutputResult
 from core.protocol import StationProtocol, Packet
 from core.telemetry import TelemetryParser
 from models.station_data import StationData
 from collections.abc import Callable
+
+
+TelemetryReport = Callable[[dict[str, object], float, float], None]
+
+
+def ignore_output_result(_request_id: int, _error: str) -> None:
+    pass
+
 
 class StationClient:
     REARM_INTERVAL = 12
@@ -37,6 +46,10 @@ class StationClient:
         self._last_rearm: float | None = None
         self._last_received: float | None = None
         self._stop_event = Event()
+        self._outputs = OutputControl()
+
+    def request_output(self, request: OutputRequest) -> bool:
+        return self._outputs.submit(request)
 
     @property
     def data(self) -> StationData:
@@ -168,7 +181,12 @@ class StationClient:
             self._encryption.decrypt(packet.payload, self._iv)
         )
 
-    def process_packet(self, packet: Packet) -> dict[str, object]:
+    def process_packet(
+        self,
+        packet: Packet,
+        on_report: TelemetryReport | None = None,
+        on_output_result: OutputResult = ignore_output_result,
+    ) -> dict[str, object]:
         if packet.command == StationProtocol.CMD_PING:
             self.send_packet(StationProtocol.CMD_PONG)
             return {}
@@ -178,9 +196,27 @@ class StationClient:
         ):
             return {}
 
-        return self._data.update(self.decode_payload(packet))
+        fields = self.decode_payload(packet)
+        observed = StationData.observed_fields(fields)
+        changes = self._data.apply_observed(observed)
+        if observed:
+            now = time.monotonic()
+            if on_report is not None:
+                on_report(observed, now, time.time())
+            self._outputs.observe(observed, now, on_output_result)
+        return changes
 
-    def tick(self) -> dict[str, object]:
+    def _write_output(self, tag: int, enabled: bool) -> None:
+        self.send_packet(
+            StationProtocol.CMD_WRITE, struct.pack(">H", (tag << 3) | int(enabled)), encrypt=True
+        )
+        self.read_all()
+
+    def tick(
+        self,
+        on_report: TelemetryReport | None = None,
+        on_output_result: OutputResult = ignore_output_result,
+    ) -> dict[str, object]:
         if not self._authenticated:
             raise RuntimeError("Station is not authenticated.")
 
@@ -191,6 +227,8 @@ class StationClient:
             self.rearm()
 
         self.check_connection()
+        if not self._stop_event.is_set():
+            self._outputs.service(time.monotonic(), self._write_output, on_output_result)
         changes: dict[str, object] = {}
 
         try:
@@ -199,7 +237,7 @@ class StationClient:
             return {}
 
         for packet in packets:
-            changes.update(self.process_packet(packet))
+            changes.update(self.process_packet(packet, on_report, on_output_result))
 
         return changes
 
@@ -216,11 +254,14 @@ class StationClient:
         self.connect()
         self.authenticate()
         self.rearm()
+        self._outputs.start_session(time.monotonic())
 
     def run(
             self,
             on_data: Callable[[dict[str, object]], None] | None = None,
-            on_status: Callable[[str], None] | None = None
+            on_status: Callable[[str], None] | None = None,
+            on_report: TelemetryReport | None = None,
+            on_output_result: OutputResult = ignore_output_result,
     ) -> None:
         try:
             while not self._stop_event.is_set():
@@ -234,7 +275,7 @@ class StationClient:
                         on_status("connected")
 
                     while not self._stop_event.is_set():
-                        changes = self.tick()
+                        changes = self.tick(on_report, on_output_result)
 
                         if changes:
                             if on_data is not None:
@@ -249,6 +290,7 @@ class StationClient:
                     print(f"[-] Connection lost: {e}")
 
                 finally:
+                    self._outputs.end_session(on_output_result)
                     self.disconnect()
 
                 if self._stop_event.is_set():

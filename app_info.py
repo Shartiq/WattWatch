@@ -1,0 +1,5 @@
+APP_NAME = "WattWatch"
+VERSION = "0.3.0-alpha.1"
+DEVELOPER = "Shartiq"
+REPOSITORY = "https://github.com/Shartiq/WattWatch"
+PROTOCOL_REFERENCE = "https://github.com/bordeux/ha-oukitel-powerstation"

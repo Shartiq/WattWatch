@@ -34,18 +34,21 @@ class StationData:
         46: "dc_switch"
     }
 
+    @classmethod
+    def observed_fields(cls, fields: dict[int, object]) -> dict[str, object]:
+        return {
+            name: value
+            for tag, value in fields.items()
+            if (name := cls.TAG_MAP.get(tag)) is not None and cls.validate_field(name, value)
+        }
+
     def update(self, fields: dict[int, object]) -> dict[str, object]:
+        return self.apply_observed(self.observed_fields(fields))
+
+    def apply_observed(self, fields: dict[str, object]) -> dict[str, object]:
         changes: dict[str, object] = {}
 
-        for tag, value in fields.items():
-            field_name = self.TAG_MAP.get(tag)
-
-            if field_name is None:
-                continue
-
-            if not self.validate_field(field_name, value):
-                continue
-
+        for field_name, value in fields.items():
             old_value = getattr(self, field_name)
 
             if old_value != value:

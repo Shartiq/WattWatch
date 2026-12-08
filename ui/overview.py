@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.output_control import FRESHNESS_SECONDS, WRITE_COOLDOWN, OutputRequest
+from models.live_telemetry import Snapshot, duration
 from app_info import VERSION
 from ui.confirm_power import confirm_ac_off
 
@@ -26,14 +27,7 @@ TIME_LIMIT_TOOLTIP = "The station reports its 99-hour limit. Actual time is unkn
 
 
 def format_duration(minutes: int, *, station_limit: bool = True) -> str:
-    if station_limit and minutes == TIME_LIMIT_MINUTES:
-        return "99 h+"
-    hours, remainder = divmod(minutes, 60)
-    if not hours:
-        return f"{remainder} min"
-    if not remainder:
-        return f"{hours} h"
-    return f"{hours} h {remainder} min"
+    return duration(minutes, station_limit=station_limit)
 
 
 class OverviewPage(QWidget):
@@ -327,15 +321,6 @@ class OverviewPage(QWidget):
                 label.setText(f"{value} {unit}")
 
         for key, label in (
-            ("remain_time", self.remaining_label),
-            ("remain_charging_time", self.charging_time_label),
-        ):
-            minutes = changes.get(key)
-            if type(minutes) is int and minutes >= 0:
-                label.setText(format_duration(minutes))
-                label.setToolTip(TIME_LIMIT_TOOLTIP if minutes == TIME_LIMIT_MINUTES else "")
-
-        for key, label in (
             ("ac_switch", self.ac_label),
             ("usb_switch", self.usb_label),
             ("dc_switch", self.dc_label),
@@ -343,6 +328,26 @@ class OverviewPage(QWidget):
             value = changes.get(key)
             if isinstance(value, bool):
                 self.set_output_state(label, value)
+
+    @Slot(object)
+    def refresh_live(self, snapshot: Snapshot) -> None:
+        percent = snapshot.battery
+        self.battery_label.setText(UNKNOWN if percent is None else f"{percent}%")
+        self.battery_bar.setValue(percent or 0)
+        self.battery_detail.setText("Fully charged" if percent == 100 else "")
+        for field, label, unit in (
+            ("total_input_power", self.input_label, " W"),
+            ("total_output_power", self.output_label, " W"),
+            ("temperature", self.temperature_label, " °C"),
+        ):
+            label.setText(snapshot.text(field, unit))
+        for field, label in (
+            ("remain_time", self.remaining_label),
+            ("remain_charging_time", self.charging_time_label),
+        ):
+            minutes = snapshot.estimate(field)
+            label.setText(format_duration(minutes) if minutes is not None else UNKNOWN)
+            label.setToolTip(TIME_LIMIT_TOOLTIP if minutes == TIME_LIMIT_MINUTES else "")
 
     @staticmethod
     def set_property(widget: QWidget, name: str, value: bool) -> None:

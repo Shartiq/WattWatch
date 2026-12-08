@@ -1,19 +1,21 @@
 import sqlite3
 import time
+from datetime import datetime, timedelta
 
-from PySide6.QtCore import QTimer, Slot
+from PySide6.QtCore import QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from history.statistics import summarize
+from history.statistics import intervals, summarize
 from history.store import HistoryStore, MAX_SAMPLE_GAP, Sample
 from ui.charts import TelemetryChart
 from ui.overview import UNKNOWN, format_duration
@@ -47,6 +49,8 @@ def elapsed_text(seconds: float | None) -> str:
 
 
 class AnalyticsPage(QWidget):
+    export_requested = Signal(str)
+
     def __init__(self, store: HistoryStore | None):
         super().__init__()
         self.store = store
@@ -66,6 +70,12 @@ class AnalyticsPage(QWidget):
 
         self.detail = QLabel("Local telemetry history", objectName="pageDetail", wordWrap=True)
         outer.addWidget(self.detail)
+        tools = QHBoxLayout()
+        tools.addWidget(QLabel("Ctrl + scroll to zoom · double-click to reset", objectName="pageDetail"), 1)
+        export = QPushButton("Export CSV", objectName="settingAction")
+        export.clicked.connect(lambda: self.export_requested.emit("export-range"))
+        tools.addWidget(export)
+        outer.addLayout(tools)
         scroll = QScrollArea(widgetResizable=True)
         outer.addWidget(scroll, 1)
         content = QWidget()
@@ -118,6 +128,9 @@ class AnalyticsPage(QWidget):
             self.summary[key] = value
             grid.addWidget(card, index // 2, index % 2)
         layout.addLayout(grid)
+        self.daily = QLabel(wordWrap=True, objectName="pageDetail")
+        self.daily.hide()
+        layout.addWidget(self.daily)
 
         note = QLabel(
             "Energy is estimated by integrating the observed power. Charging and discharging "
@@ -128,7 +141,7 @@ class AnalyticsPage(QWidget):
         layout.addWidget(note)
         layout.addStretch()
 
-        self.range_choice.currentIndexChanged.connect(self.refresh)
+        self.range_choice.currentIndexChanged.connect(self.range_changed)
         self.refresh_timer = QTimer(self, interval=30000)
         self.refresh_timer.timeout.connect(self.refresh)
         self.session_timer = QTimer(self, interval=1000)
@@ -151,6 +164,11 @@ class AnalyticsPage(QWidget):
         for chart in self.charts:
             chart.set_theme(theme)
 
+    def range_changed(self) -> None:
+        for chart in self.charts:
+            chart.zoomed = False
+        self.refresh()
+
     @Slot()
     def refresh(self) -> None:
         end = time.time()
@@ -163,11 +181,14 @@ class AnalyticsPage(QWidget):
             except sqlite3.Error:
                 status = "Unable to load local history."
             else:
-                status = (
-                    "Local history · one sample about every 30 seconds"
-                    if any(sample.timestamp >= start for sample in samples)
-                    else "No telemetry recorded in this period."
-                )
+                if any(sample.timestamp >= start for sample in samples):
+                    covered = sum(
+                        span.seconds for span in intervals(samples, start, end)
+                        if span.average("output_w") is not None
+                    )
+                    status = f"Output power coverage: {covered / (end - start):.0%} of the selected period."
+                else:
+                    status = "No telemetry recorded in this period."
         self.detail.setText(status)
         for chart in self.charts:
             chart.set_samples(samples, start, end)
@@ -184,7 +205,25 @@ class AnalyticsPage(QWidget):
             self.summary[key].setText(elapsed_text(getattr(stats, key)))
         change = stats.battery_change
         self.summary["battery_change"].setText(UNKNOWN if change is None else f"{change:+g} pp")
+        self.show_daily(samples, start, end)
         self.refresh_session()
+
+    def show_daily(self, samples, start, end):
+        if self.range_choice.currentData() < 86400 or not samples:
+            self.daily.hide()
+            return
+        day = datetime.fromtimestamp(start).replace(hour=0, minute=0, second=0, microsecond=0)
+        rows = ["Daily energy · output / input"]
+        while day.timestamp() < end:
+            following = day + timedelta(days=1)
+            daily = summarize(samples, max(start, day.timestamp()), min(end, following.timestamp()))
+            rows.append(
+                f"{day:%d %b}   {value_with_unit(daily.output_wh, 'Wh')} / "
+                f"{value_with_unit(daily.input_wh, 'Wh')}"
+            )
+            day = following
+        self.daily.setText("\n".join(rows))
+        self.daily.show()
 
     @Slot()
     def refresh_session(self) -> None:

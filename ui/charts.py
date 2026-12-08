@@ -1,10 +1,11 @@
 from collections.abc import Sequence
+from bisect import bisect_left
 from datetime import datetime
 from math import ceil
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QToolTip, QWidget
 
 from history.statistics import intervals, usable_pair
 from history.store import Sample
@@ -24,12 +25,20 @@ class TelemetryChart(QWidget):
         self.unit = unit
         self.samples: Sequence[Sample] = ()
         self.start, self.end = 0.0, 1.0
+        self.bounds = (0.0, 1.0)
+        self.zoomed = False
         self.theme = DARK
         self.setAccessibleName(title)
         self.setMinimumHeight(170 if series else 105)
+        self.setMouseTracking(True)
 
     def set_samples(self, samples: Sequence[Sample], start: float, end: float) -> None:
-        self.samples, self.start, self.end = samples, start, end
+        self.samples, self.bounds = samples, (start, end)
+        if not self.zoomed or self.end <= start:
+            self.start, self.end = start, end
+            self.zoomed = False
+        else:
+            self.start = max(start, self.start)
         self.update()
 
     def set_theme(self, theme: Theme) -> None:
@@ -38,6 +47,53 @@ class TelemetryChart(QWidget):
 
     def x_for(self, timestamp: float, area: QRectF) -> float:
         return area.left() + area.width() * (timestamp - self.start) / (self.end - self.start)
+
+    def plot_area(self) -> QRectF:
+        return QRectF(60, 34, self.width() - 83, self.height() - 77 if self.series else 20)
+
+    def mouseMoveEvent(self, event) -> None:
+        area = self.plot_area()
+        if not self.samples or not self.series or not area.contains(event.position()):
+            return
+        target = self.start + (event.position().x() - area.left()) / area.width() * (self.end - self.start)
+        index = bisect_left(self.samples, target, key=lambda sample: sample.timestamp)
+        neighbors = self.samples[max(0, index - 1):index + 1]
+        if not neighbors:
+            return
+        sample = min(neighbors, key=lambda item: abs(item.timestamp - target))
+        if abs(sample.timestamp - target) > min(40, (self.end - self.start) / area.width() * 9):
+            QToolTip.hideText()
+            return
+        lines = [datetime.fromtimestamp(sample.timestamp).strftime("%d %b %H:%M:%S")]
+        for field, caption, _color in self.series:
+            value = getattr(sample, field)
+            lines.append(f"{caption}: {value:g} {self.unit}" if value is not None else f"{caption}: —")
+        QToolTip.showText(event.globalPosition().toPoint(), "\n".join(lines), self)
+
+    def wheelEvent(self, event) -> None:
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore()
+            return
+        area = self.plot_area()
+        if not self.samples or not area.contains(event.position()):
+            event.ignore()
+            return
+        left, right = self.bounds
+        factor = 0.7 if event.angleDelta().y() > 0 else 1 / 0.7
+        extent = min(right - left, max(60, (self.end - self.start) * factor))
+        fraction = (event.position().x() - area.left()) / area.width()
+        anchor = self.start + fraction * (self.end - self.start)
+        self.start = max(left, min(right - extent, anchor - extent * fraction))
+        self.end = self.start + extent
+        self.zoomed = extent < right - left
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.zoomed = False
+        self.start, self.end = self.bounds
+        self.update()
+        event.accept()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -50,9 +106,7 @@ class TelemetryChart(QWidget):
         heading.setBold(False)
         painter.setFont(heading)
 
-        area = QRectF(60, 34, self.width() - 83, self.height() - 77)
-        if not self.series:
-            area.setHeight(20)
+        area = self.plot_area()
         if self.series:
             self.paint_lines(painter, area)
         else:

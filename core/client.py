@@ -160,10 +160,16 @@ class StationClient:
         print("[+] Authentication successful.")
 
     def wait_for_packet(self, command: int) -> Packet:
-        while True:
-            for packet in self.receive_packets():
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            try:
+                packets = self.receive_packets()
+            except TimeoutError:
+                continue
+            for packet in packets:
                 if packet.command == command:
                     return packet
+        raise TimeoutError("No station authentication response.")
 
     def read_all(self) -> None:
         payload = b"".join(struct.pack(">H", tag)

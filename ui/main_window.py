@@ -1,4 +1,4 @@
-from PySide6.QtCore import QSettings, Qt, Slot
+from PySide6.QtCore import QSettings, Qt, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -22,8 +22,13 @@ from ui.styles import DARK, LIGHT, stylesheet
 
 
 class MainWindow(QMainWindow):
+    theme_changed = Signal(object)
+    window_closed = Signal()
+
     def __init__(self, history: HistoryStore | None = None, settings: QSettings | None = None):
         super().__init__()
+        self.close_to_tray = lambda: False
+        self.tray_exit = False
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(ICON_DIR / "wattwatch.svg")))
         self.setMinimumSize(400, 760)
@@ -89,11 +94,21 @@ class MainWindow(QMainWindow):
         light = appearance == "light" or (
             appearance == "system" and QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Light
         )
-        theme = LIGHT if light else DARK
+        theme = self.theme = LIGHT if light else DARK
         self.setStyleSheet(stylesheet(theme))
         self.overview.set_icon_color(theme.muted)
         self.analytics_page.set_theme(theme)
         self.settings_page.set_theme(theme)
+        self.theme_changed.emit(theme)
+
+    def closeEvent(self, event) -> None:
+        if not self.tray_exit and self.close_to_tray():
+            event.ignore()
+            self.hide()
+        else:
+            super().closeEvent(event)
+            if event.isAccepted():
+                self.window_closed.emit()
 
     def create_loading_page(self) -> QWidget:
         page = QWidget()

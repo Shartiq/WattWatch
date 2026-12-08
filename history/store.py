@@ -1,6 +1,8 @@
+import csv
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -66,12 +68,53 @@ class HistoryStore:
             )
             return [Sample(*row) for row in rows]
 
+    def clear(self) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("DELETE FROM samples")
+
+    def prune_before(self, timestamp: float) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("DELETE FROM samples WHERE timestamp < ?", (timestamp,))
+
+    @property
+    def size_bytes(self) -> int:
+        return sum(
+            file.stat().st_size for file in (self.path, self.path.with_name(self.path.name + "-wal"))
+            if file.exists()
+        )
+
+    def export_csv(self, destination: Path, start: float, end: float, *, statistics: bool = False) -> None:
+        if destination.resolve() == self.path.resolve() or destination.suffix.lower() != ".csv":
+            raise ValueError("Choose a CSV destination outside the history database.")
+        if statistics:
+            from dataclasses import asdict
+            from history.statistics import summarize
+
+            values = asdict(summarize(self.between(start - MAX_SAMPLE_GAP, end), start, end))
+            with destination.open("w", newline="", encoding="utf-8-sig") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(values))
+                writer.writeheader()
+                writer.writerow(values)
+            return
+        with closing(self._connect()) as connection, destination.open(
+            "w", newline="", encoding="utf-8-sig"
+        ) as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("recorded_at_utc", "session", "battery_pct", "input_w", "output_w", "temperature_c"))
+            for ts, *fields in connection.execute(
+                "SELECT timestamp, session, battery, input_w, output_w, temperature FROM samples"
+                " WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp, id", (start, end)
+            ):
+                writer.writerow((datetime.fromtimestamp(ts, timezone.utc).isoformat(), *fields))
+
 
 class HistoryRecorder:
     """Record station observations at most once per interval, outside the GUI."""
 
     def __init__(self, store: HistoryStore):
         self.store = store
+        self.policy = (SAMPLE_INTERVAL, 0)
+        self._last_prune = float("-inf")
         self.reset()
 
     def reset(self) -> None:
@@ -93,7 +136,8 @@ class HistoryRecorder:
             if abs((timestamp - last_timestamp) - (now - last_now)) > 5:
                 self.reset()
         self._fields.update(observed)
-        if self._last is not None and now - self._last[0] < SAMPLE_INTERVAL:
+        interval, retention_days = self.policy
+        if self._last is not None and now - self._last[0] < interval:
             return
 
         current = {
@@ -103,3 +147,6 @@ class HistoryRecorder:
         }
         self._last = now, timestamp
         self.store.add(Sample(timestamp, self._session, **current))
+        if retention_days and now - self._last_prune >= 3600:
+            self._last_prune = now
+            self.store.prune_before(timestamp - retention_days * 86400)

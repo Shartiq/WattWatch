@@ -47,6 +47,15 @@ STYLE = Template("""
     }
 
     QLabel, QCheckBox { background-color: transparent; color: $text; }
+    QCheckBox::indicator {
+        width: 13px; height: 13px; border-radius: 3px;
+        border: 1px solid $border; background-color: $background;
+    }
+    QCheckBox::indicator:checked {
+        border-color: $gold_border; background-color: $selected; image: url("$check");
+    }
+    QCheckBox::indicator:hover { border-color: $gold_border; }
+    QCheckBox:disabled { color: $muted; }
     QLabel#titleLabel, QLabel#pageTitle { font-size: 28px; font-weight: 700; }
     QLabel#stationLabel, QLabel#batteryDetail, QLabel#metricCaption, QLabel#footerLabel,
     QLabel#statusLabel, QLabel#outputValue, QLabel#pageDetail {
@@ -98,18 +107,22 @@ STYLE = Template("""
     QPushButton#navTab:checked { background-color: $selected; color: $gold; }
     QPushButton#dangerButton:enabled { color: #FFFFFF; background-color: $danger_button; }
 
-    QComboBox, QLineEdit, QDialog QPushButton {
+    QComboBox, QSpinBox, QLineEdit, QPushButton#settingAction, QDialog QPushButton {
         background-color: $surface;
         color: $text;
         border: 1px solid $border;
         border-radius: 6px;
         padding: 5px 9px;
     }
-    QComboBox:focus, QLineEdit:focus, QDialog QPushButton:focus {
+    QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QPushButton#settingAction:hover,
+    QDialog QPushButton:focus {
         border-color: $gold_border;
     }
     QComboBox::drop-down { border: none; width: 20px; }
     QComboBox::down-arrow { image: url("$chevron"); width: 12px; height: 12px; }
+    QSpinBox::up-button, QSpinBox::down-button { width: 19px; border: none; }
+    QSpinBox::up-arrow { image: url("$chevron_up"); width: 11px; height: 11px; }
+    QSpinBox::down-arrow { image: url("$chevron"); width: 11px; height: 11px; }
     QComboBox QAbstractItemView {
         background-color: $surface; color: $text;
         selection-background-color: $selected; selection-color: $text;
@@ -138,5 +151,9 @@ STYLE = Template("""
 
 def stylesheet(theme: Theme) -> str:
     values = asdict(theme)
-    values["chevron"] = Path(__file__).with_name("icons").joinpath("chevron.svg").resolve().as_posix()
+    icons = Path(__file__).with_name("icons").resolve()
+    values.update({
+        key: (icons / name).as_posix()
+        for key, name in (("chevron", "chevron.svg"), ("chevron_up", "chevron-up.svg"), ("check", "check.svg"))
+    })
     return STYLE.substitute(values)
